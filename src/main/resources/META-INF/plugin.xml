@@ -1,0 +1,21 @@
+<idea-plugin>
+    <id>marksight.visual-diff</id>
+    <name>MarkSight</name>
+    <vendor>MarkSight</vendor>
+    <description>Compare rendered Markdown side by side with Git HEAD or a selected Git revision.</description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.vcs</depends>
+    <depends>Git4Idea</depends>
+
+    <actions>
+        <action id="MarkSight.CompareHead" class="marksight.CompareMarkdownAction"
+                text="Compare Markdown Visually" description="Compare rendered Markdown against Git HEAD">
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+        <action id="MarkSight.CompareRevision" class="marksight.CompareMarkdownAction$WithRevision"
+                text="Compare Markdown with Git Revision…" description="Compare rendered Markdown against a Git revision">
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>
