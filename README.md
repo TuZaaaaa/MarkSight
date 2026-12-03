@@ -4,9 +4,9 @@ MarkSight adds a rendered, side-by-side Markdown diff to IntelliJ IDEA. The left
 
 ## Install
 
-1. Build the plugin ZIP using the [build instructions](#build-and-test) below.
+1. Download the plugin ZIP from the [latest GitHub release](https://github.com/TuZaaaaa/MarkSight/releases/latest) or [build it locally](#build-and-test).
 2. In IntelliJ IDEA 2026.1.x, enable the bundled Git plugin and use a JetBrains Runtime with JCEF support.
-3. Open **Settings → Plugins → ⚙ → Install Plugin from Disk** and choose `build/distributions/MarkSight-0.1.0.zip`.
+3. Open **Settings → Plugins → ⚙ → Install Plugin from Disk** and choose the `MarkSight-*.zip` file. For a local build, find it in `build/distributions/`.
 4. Restart IDEA if prompted.
 
 ## Compare
