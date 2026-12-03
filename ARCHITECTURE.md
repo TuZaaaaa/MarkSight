@@ -4,12 +4,13 @@ The target SDK is IntelliJ IDEA 2026.1, branch `261`. MarkSight declares the bun
 
 | Component | Responsibility |
 | --- | --- |
-| `CompareMarkdownAction` | Registers the two Project menu entries and runs Git, parsing, and rendering in a cancellable background task. |
+| `CompareMarkdownAction` | Registers the two Project menu entries and prepares the selected files in one cancellable background task. Revision lookups are reused per Git root across a batch. |
 | `GitRevisionProvider` | Resolves the requested revision to a commit within the selected file's Git root. Uses Git4Idea's tree lookup to detect missing paths and `GitContentRevision` through the VCS `ContentRevision` contract to load historical text. Reads the editor document under a short read action. |
 | `MarkdownBlockParser` | Parses CommonMark and GFM tables. Builds structural keys from node types and values. Soft wraps, equivalent emphasis markers, list markers, and reference-link spelling can produce the same key. |
-| `VisualDiffEngine` | Uses IntelliJ's bounded sequence diff on block keys. Aligns changed blocks by type and runs another comparison on the direct items of changed top-level lists. |
-| `MarkdownRenderer` | Renders the parsed tree through CommonMark, adds change styles, and uses IntelliJ syntax highlighters for recognized code fences. |
-| `MarkdownDiffViewer` | Owns one JCEF browser in a modeless IDE dialog. A shared grid and scrollbar align both columns. IntelliJ's disposer releases the browser when the dialog closes. |
+| `VisualDiffEngine` | Uses IntelliJ's bounded sequence diff on block keys. Aligns changed blocks by type, compares direct list items, and pairs changed table rows using shared cells. |
+| `MarkdownRenderer` | Renders CommonMark with change styles and navigation targets. Renders paired GFM table rows with gaps for insertions and removals, and uses IntelliJ syntax highlighters for recognized code fences. |
+| `MarkdownDiffViewer` | Owns one JCEF browser in a modeless IDE dialog. The HTML uses a shared grid for synchronized scrolling and switches to independent scroll panes or a unified column on demand. A batch shares the controls and mounts one file’s diff at a time. IntelliJ's disposer releases the browser when the dialog closes. |
+| `DiffSettings` | Stores the initial view, wrapping, scrolling, and context preferences in IDEA settings. |
 
 ## SDK choices
 
@@ -20,6 +21,6 @@ The target SDK is IntelliJ IDEA 2026.1, branch `261`. MarkSight declares the bun
 ## Comparison and preview limits
 
 - Historical lookup uses the selected file's current repository-relative path. A rename may require selecting a revision that contains that path.
-- Comparisons are snapshots. Matched Markdown structures highlight words and characters in text, including table cells and block quotes. Code blocks highlight changed lines. Top-level lists compare individual items. Structural edits and oversized ranges may fall back to block or list-item highlighting. Each version is capped at 1,000,000 characters.
+- Comparisons are snapshots. Matched text and code use word and token ranges, respectively. Top-level lists compare individual items. Table rows pair by order and matching cells within each changed hunk. Large hunks or ambiguous matches may appear as separate deletions and additions. Structural edits and oversized literals may use whole-block highlighting. Each version is capped at 1,000,000 characters.
 - Known fence languages use the installed IDEA lexer and active editor scheme. Unknown languages and fences over 16,000 characters render as plain code.
 - Raw HTML is escaped. Relative raster images use the working tree for both columns, with repository-bound path resolution and size limits. HTTPS images may load remotely without a referrer. HTTP and HTTPS links open in the default browser. Other link destinations remain visible as Markdown link text.

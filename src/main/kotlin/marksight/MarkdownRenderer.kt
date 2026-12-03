@@ -3,10 +3,14 @@ package marksight
 import com.intellij.openapi.progress.ProgressManager
 import marksight.VisualDiffEngine.Change
 import marksight.VisualDiffEngine.Row
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.ext.gfm.tables.TableBody
 import org.commonmark.ext.gfm.tables.TableCell
+import org.commonmark.ext.gfm.tables.TableHead
 import org.commonmark.node.Block
 import org.commonmark.node.Code
 import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.Heading
 import org.commonmark.node.Image
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
@@ -32,7 +36,18 @@ internal object MarkdownRenderer {
     private val grapheme = Regex("\\X")
 
     private data class MarkedText(val style: String, val ranges: List<IntRange>)
-    private data class Jump(val id: String, val row: Row)
+    private data class Jump(val id: String, val row: Row, val section: String)
+    private data class TableDiff(val header: Row, val body: List<Row>)
+
+    data class FileDiff(
+        val path: String,
+        val changes: String,
+        val content: String,
+        val count: Int = 0,
+        val added: Int = 0,
+        val removed: Int = 0,
+        val unavailable: Boolean = false,
+    )
 
     fun render(
         rows: List<Row>,
@@ -40,39 +55,95 @@ internal object MarkdownRenderer {
         dark: Boolean = false,
         imageSource: (String) -> String? = { safeWebUrl(it, httpsOnly = true) },
         highlight: ((FencedCodeBlock, HtmlWriter, (Int, Int) -> Unit) -> Unit)? = null,
-    ): String {
+        filename: String = "",
+        settings: DiffSettings = DiffSettings(),
+    ): String = renderPage(listOf(renderFile(rows, filename, imageSource, highlight)), reference, dark, settings)
+
+    fun unavailable(path: String, message: String): FileDiff =
+        FileDiff(path, "", """<p class="identical">${escape(message)}</p>""", unavailable = true)
+
+    fun renderFile(
+        rows: List<Row>,
+        path: String,
+        imageSource: (String) -> String? = { safeWebUrl(it, httpsOnly = true) },
+        highlight: ((FencedCodeBlock, HtmlWriter, (Int, Int) -> Unit) -> Unit)? = null,
+        fileIndex: Int? = null,
+    ): FileDiff {
         val decorations = IdentityHashMap<Node, String>()
-        val itemTargets = IdentityHashMap<Node, String>()
+        val targets = IdentityHashMap<Node, String>()
+        val anchors = IdentityHashMap<Node, String>()
         val rowTargets = IdentityHashMap<Row, String>()
+        val tableDiffs = IdentityHashMap<Row, TableDiff>()
+        val tableTargets = IdentityHashMap<Row, String>()
         val detailedRows = mutableSetOf<Row>()
         val detail = IdentityHashMap<Node, MarkedText>()
-        val jumps = buildList {
-            for (row in rows) {
-                ProgressManager.checkCanceled()
-                if (row.change == Change.UNCHANGED) continue
-                if (row.items.isEmpty()) {
-                    val id = "change-${size + 1}"
-                    rowTargets[row] = id
-                    add(Jump(id, row))
-                    if (collectDetail(row, detail)) detailedRows.add(row)
-                    continue
+        val jumps = mutableListOf<Jump>()
+        var oldSection = ""
+        var newSection = ""
+
+        val changePrefix = fileIndex?.let { "file-$it-" }.orEmpty()
+        fun addJump(row: Row): String {
+            val id = "${changePrefix}change-${jumps.size + 1}"
+            val section = if (row.new != null) newSection else oldSection
+            jumps.add(Jump(id, row, section))
+            return id
+        }
+
+        fun target(row: Row, id: String) {
+            row.old?.let { targets[it.node] = id }
+            row.new?.let { targets[it.node] = id }
+            anchors[(row.new ?: checkNotNull(row.old)).node] = id
+        }
+
+        fun decorate(row: Row, fine: Boolean) {
+            row.old?.let { decorations[it.node] = if (fine) "removed-edge" else "removed" }
+            row.new?.let { decorations[it.node] = if (fine) "added-edge" else "added" }
+        }
+
+        fun decorateCells(row: Row) {
+            val before = checkNotNull(row.old).node.children().map(MarkdownBlockParser::block)
+            val after = checkNotNull(row.new).node.children().map(MarkdownBlockParser::block)
+            for (index in 0 until maxOf(before.size, after.size)) {
+                val left = before.getOrNull(index)
+                val right = after.getOrNull(index)
+                if (left?.key == right?.key) continue
+                val cell = Row(left, right, Change.MODIFIED)
+                val fine = left != null && right != null && collectDetail(cell, detail)
+                decorate(cell, fine)
+            }
+        }
+
+        for (row in rows) {
+            ProgressManager.checkCanceled()
+            val old = row.old?.node
+            val new = row.new?.node
+            if (old is Heading) oldSection = preview(old, null)
+            if (new is Heading) newSection = preview(new, null)
+            if (row.change == Change.UNCHANGED) continue
+            if (old is TableBlock && new is TableBlock) {
+                val before = old.firstChild.firstChild.let(MarkdownBlockParser::block)
+                val after = new.firstChild.firstChild.let(MarkdownBlockParser::block)
+                val header = Row(before, after, if (before.key == after.key) Change.UNCHANGED else Change.MODIFIED)
+                val body = VisualDiffEngine.compare(tableRows(old), tableRows(new))
+                tableDiffs[row] = TableDiff(header, body)
+                for (part in listOf(header) + body) {
+                    if (part.change == Change.UNCHANGED) continue
+                    if (part.change == Change.MODIFIED) decorateCells(part) else decorate(part, false)
+                    val id = addJump(part)
+                    tableTargets[part] = id
+                    target(part, id)
                 }
-                for (item in row.items) {
-                    val fine = collectDetail(item, detail)
-                    item.old?.let {
-                        if (item.change == Change.UNCHANGED) decorations[it.node] = "unchanged-item"
-                        else if (!fine) decorations[it.node] = "removed"
-                    }
-                    item.new?.let {
-                        if (item.change == Change.UNCHANGED) decorations[it.node] = "unchanged-item"
-                        else if (!fine) decorations[it.node] = "added"
-                    }
-                    if (item.change != Change.UNCHANGED) {
-                        val id = "change-${size + 1}"
-                        itemTargets[(item.new ?: checkNotNull(item.old)).node] = id
-                        add(Jump(id, item))
-                    }
-                }
+                continue
+            }
+            if (row.items.isEmpty()) {
+                rowTargets[row] = addJump(row)
+                if (old !is Heading && collectDetail(row, detail)) detailedRows.add(row)
+                continue
+            }
+            for (item in row.items) {
+                if (item.change == Change.UNCHANGED) continue
+                decorate(item, collectDetail(item, detail))
+                target(item, addJump(item))
             }
         }
         val renderer = HtmlRenderer.builder()
@@ -82,7 +153,8 @@ internal object MarkdownRenderer {
             .attributeProviderFactory {
                 AttributeProvider { node, _, attributes ->
                     decorations[node]?.let { attributes["class"] = it }
-                    itemTargets[node]?.let { attributes["id"] = it }
+                    targets[node]?.let { attributes["data-change"] = it }
+                    anchors[node]?.let { attributes["id"] = it }
                     when (node) {
                         is Image -> {
                             attributes.remove("src")
@@ -132,36 +204,107 @@ internal object MarkdownRenderer {
             }
             .build()
 
+        val content = buildString {
+            for ((index, row) in rows.withIndex()) {
+                ProgressManager.checkCanceled()
+                val rowClass = when {
+                    row.change != Change.UNCHANGED -> "row changed"
+                    rows.getOrNull(index - 1)?.change.let { it != null && it != Change.UNCHANGED } ||
+                        rows.getOrNull(index + 1)?.change.let { it != null && it != Change.UNCHANGED } -> "row context"
+                    else -> "row unchanged"
+                }
+                val id = rowTargets[row]
+                append("""<div class="$rowClass"${id?.let { """ id="$it"""" }.orEmpty()}>""")
+                for ((side, block) in listOf("old" to row.old, "new" to row.new)) {
+                    val style = if (side == "old") "removed" else "added"
+                    val state = when {
+                        block == null -> " gap"
+                        row.change == Change.UNCHANGED -> ""
+                        row in detailedRows -> " $style-edge"
+                        row.items.isEmpty() && row !in tableDiffs -> " $style"
+                        else -> ""
+                    }
+                    val attributes = id?.let { """ data-change="$it"""" }.orEmpty()
+                    append("""<div class="cell $side$state"$attributes>""")
+                    if (block != null) {
+                        val table = tableDiffs[row]
+                        if (table == null) renderer.render(block.node, this)
+                        else appendTable(renderer, table, tableTargets, side == "old")
+                    }
+                    append("</div>")
+                }
+                append("</div>")
+            }
+            if (jumps.isEmpty()) append("""<p class="identical">No visual changes.</p>""")
+        }
+        return FileDiff(
+            path, buildString { appendChanges(jumps, detail) }, content, jumps.size,
+            jumps.count { it.row.change == Change.ADDED }, jumps.count { it.row.change == Change.REMOVED },
+        )
+    }
+
+    fun renderPage(files: List<FileDiff>, reference: String, dark: Boolean, settings: DiffSettings): String {
+        val batch = files.size > 1
+        val first = files.first()
         return buildString {
             append("""<!doctype html><html class="${if (dark) "dark" else "light"}"><head><meta charset="utf-8">
                 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; script-src 'sha256-$navigationHash'">
                 <meta name="referrer" content="no-referrer">
                 <title>Markdown visual diff</title><style>$stylesheet</style></head><body>
-                <input id="hide" type="checkbox"><label class="toolbar" for="hide">Hide unchanged</label>
+                <div class="toolbar" role="group" aria-label="Diff controls">
+                    <div class="toolbar-group">
+                        <label>View <select id="view"><option value="split">Side-by-side</option><option value="unified"${if (settings.unified) " selected" else ""}>Unified</option></select></label>
+                        <label><input id="hide" type="checkbox"${checked(settings.hideUnchanged)}> Hide unchanged</label>
+                        <label><input id="wrap" type="checkbox"${checked(settings.wordWrap)}> Word wrap</label>
+                        <label><input id="sync" type="checkbox"${checked(settings.syncScroll)}> Sync scroll</label>
+                    </div>
+                    <div class="toolbar-group change-controls">
+                        <button id="previous" type="button" disabled title="Previous change (⌘↑ / Alt+↑)" aria-keyshortcuts="Meta+ArrowUp Alt+ArrowUp">↑ Previous</button>
+                        <span id="position" aria-live="polite">${first.count} ${if (first.count == 1) "change" else "changes"}</span>
+                        <button id="next" type="button" disabled title="Next change (⌘↓ / Alt+↓)" aria-keyshortcuts="Meta+ArrowDown Alt+ArrowDown">Next ↓</button>
+                    </div>
+                </div>
                 <div class="workspace">""")
-            if (jumps.isNotEmpty()) appendNavigation(jumps, detail)
-            append("""<div class="comparison">
-                <div class="columns"><header>${escape(reference)}</header><header>Working Tree</header></div>
-                <main aria-label="Markdown comparison">""")
-            for (row in rows) {
+            appendNavigation(files)
+            append("""<div id="sidebar-resizer" class="resizer" role="separator" tabindex="0" aria-label="Changes panel width"
+                aria-orientation="vertical" aria-controls="changes-panel" aria-valuemin="150" aria-valuemax="420" aria-valuenow="260"></div>
+                <div class="comparison">""")
+            if (batch) append("""<div class="active-file" role="status"></div>""")
+            append("""<div class="columns"><header title="Base revision">${escape(reference)}</header><header title="Current editor document, including unsaved changes">Working Tree</header></div>
+                <main id="markdown-columns" aria-label="Markdown comparison" tabindex="0">""")
+            if (!batch) append(first.content)
+            append("""</main>
+                <div id="column-resizer" class="resizer" role="separator" tabindex="0" aria-label="Base column width"
+                    aria-orientation="vertical" aria-controls="markdown-columns" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50"></div>
+                </div></div>""")
+            if (batch) files.forEachIndexed { index, file ->
                 ProgressManager.checkCanceled()
-                val rowClass = if (row.change == Change.UNCHANGED) "row unchanged" else "row"
-                val wholeBlock = row.change != Change.UNCHANGED && row.items.isEmpty() &&
-                    row !in detailedRows
-                val id = rowTargets[row]?.let { """ id="$it"""" }.orEmpty()
-                val left = if (row.old != null && wholeBlock) " removed" else ""
-                val right = if (row.new != null && wholeBlock) " added" else ""
-                append("""<div class="$rowClass"$id><div class="cell$left">""")
-                row.old?.let { renderer.render(it.node, this) }
-                append("""</div><div class="cell$right">""")
-                row.new?.let { renderer.render(it.node, this) }
-                append("</div></div>")
+                append("""<template id="file-$index">${file.content}</template>""")
             }
-            if (rows.all { it.change == Change.UNCHANGED }) {
-                append("""<p class="identical ${if (rows.isEmpty()) "empty" else ""}">No visual changes.</p>""")
-            }
-            append("</main></div></div><script>$navigation</script></body></html>")
+            append("<script>$navigation</script></body></html>")
         }
+    }
+
+    private fun tableRows(table: TableBlock): List<MarkdownBlockParser.Block> =
+        (table.lastChild as? TableBody)?.children().orEmpty().map(MarkdownBlockParser::block)
+
+    private fun StringBuilder.appendTable(
+        renderer: HtmlRenderer, table: TableDiff, targets: Map<Row, String>, old: Boolean,
+    ) {
+        val header = checkNotNull(if (old) table.header.old else table.header.new).node
+        val columns = header.children().size
+        append("""<table class="paired-table">""")
+        renderer.render(header.parent as TableHead, this)
+        if (table.body.isNotEmpty()) {
+            append("<tbody>")
+            for (row in table.body) {
+                val block = if (old) row.old else row.new
+                if (block != null) renderer.render(block.node, this)
+                else append("""<tr class="table-gap" aria-hidden="true" data-change="${targets.getValue(row)}"><td colspan="$columns"></td></tr>""")
+            }
+            append("</tbody>")
+        }
+        append("</table>")
     }
 
     private fun collectDetail(row: Row, detail: MutableMap<Node, MarkedText>): Boolean {
@@ -201,29 +344,62 @@ internal object MarkdownRenderer {
         }
     }
 
-    private fun StringBuilder.appendNavigation(jumps: List<Jump>, detail: Map<Node, MarkedText>) {
-        append("""<nav class="changes" aria-label="Changes"><details open>
-            <summary>Changes <span class="change-count">${jumps.size}</span></summary><ul>""")
-        for ((id, row) in jumps) {
-            val node = (row.new ?: checkNotNull(row.old)).node
-            val kind = when (row.change) {
-                Change.ADDED -> "Added"
-                Change.REMOVED -> "Removed"
-                else -> "Modified"
+    private fun StringBuilder.appendNavigation(files: List<FileDiff>) {
+        val batch = files.size > 1
+        val label = if (batch) "Files" else "Changes"
+        val count = if (batch) files.size else files.single().count
+        append("""<nav id="changes-panel" class="changes" aria-label="$label"><details open>
+            <summary>$label <span class="change-count">$count</span></summary>""")
+        if (batch) {
+            for ((index, file) in files.withIndex()) {
+                ProgressManager.checkCanceled()
+                val name = file.path.substringAfterLast('/')
+                val folder = file.path.substringBeforeLast('/', "")
+                val status = if (file.unavailable) "Unavailable" else file.count.toString()
+                append("""<details class="file-group" data-file="file-$index" data-path="${escapeAttribute(file.path)}">
+                    <summary title="${escapeAttribute(file.path)}">
+                    <span class="file-label"><span class="file-name">${escape(name)}</span>""")
+                if (folder.isNotEmpty()) append("""<span class="file-folder">${escape(folder)}</span>""")
+                append("</span>")
+                if (file.unavailable) append("""<span class="change-count">$status</span>""")
+                else append("""<span class="change-count" aria-label="$status ${if (file.count == 1) "change" else "changes"}">$status</span>""")
+                append("</summary>")
+                if (file.count > 0) append(file.changes)
+                else append("""<p class="file-note">${if (file.unavailable) "See comparison error" else "No visual changes"}</p>""")
+                append("</details>")
             }
-            val oldLine = row.old?.let { changeLine(it.node, detail[it.node]) }
-            val newLine = row.new?.let { changeLine(it.node, detail[it.node]) }
-            val location = when {
-                oldLine != null && newLine != null && oldLine != newLine -> "L$oldLine → L$newLine"
-                else -> (newLine ?: oldLine)?.let { "L$it" }.orEmpty()
+        } else {
+            val file = files.single()
+            if (file.path.isNotBlank()) {
+                append("""<div class="file-summary"><span class="file-name" title="${escapeAttribute(file.path)}">${escape(file.path)}</span>
+                    <span class="kind-added" title="Added changes">+${file.added}</span>
+                    <span class="kind-removed" title="Removed changes">−${file.removed}</span></div>""")
             }
-            append("""<li><a href="#$id"><span class="change-meta"><strong class="kind-${kind.lowercase()}">$kind</strong>""")
-            append("""<span>$location</span></span>""")
-            val preview = grapheme.findAll(preview(node, detail[node])).take(64).joinToString("") { it.value }
-            if (preview.isNotEmpty()) append("""<span class="change-preview">${escape(preview)}</span>""")
-            append("</a></li>")
+            append(file.changes)
         }
-        append("</ul></details></nav>")
+        append("</details></nav>")
+    }
+
+    private fun StringBuilder.appendChanges(jumps: List<Jump>, detail: Map<Node, MarkedText>) {
+        append("<ul>")
+        for ((id, row, section) in jumps) {
+            val node = (row.new ?: checkNotNull(row.old)).node
+            val (kind, symbol) = when (row.change) {
+                Change.ADDED -> "Added" to "+"
+                Change.REMOVED -> "Removed" to "−"
+                else -> "Modified" to "M"
+            }
+            val line = changeLine(node, detail[node])
+            val preview = preview(node, detail[node]).ifEmpty { node.javaClass.simpleName }
+            val summary = grapheme.findAll(preview).take(44).joinToString("") { it.value }
+            val context = section.takeIf { it.isNotEmpty() && it != preview }?.let { "$kind · $it" } ?: kind
+            append("""<li><a href="#$id" title="${escapeAttribute(preview)}">
+                <span class="change-label"><strong class="kind-${kind.lowercase()}" aria-hidden="true">$symbol</strong>
+                <span class="change-preview">${escape(summary)}</span>${line?.let { """<span class="change-line">L$it</span>""" }.orEmpty()}</span>
+                <span class="change-meta">${escape(context)}</span>
+                </a></li>""")
+        }
+        append("</ul>")
     }
 
     private fun codeLiteral(node: Node): String? = when (node) {
@@ -233,7 +409,8 @@ internal object MarkdownRenderer {
     }
 
     private fun changeLine(node: Node, marks: MarkedText?): Int? {
-        val start = node.sourceSpans.firstOrNull()?.lineIndex?.plus(1) ?: return null
+        val start = node.sourceSpans.firstOrNull()?.lineIndex?.plus(1)
+            ?: node.children().firstNotNullOfOrNull { changeLine(it, null) } ?: return null
         val code = codeLiteral(node)
         if (code == null || marks == null) return start
         val offset = marks.ranges.first().first
@@ -243,7 +420,8 @@ internal object MarkdownRenderer {
     private fun preview(node: Node, marks: MarkedText?): String {
         codeLiteral(node)?.let { literal ->
             val offset = marks?.ranges?.first()?.first ?: 0
-            return literal.substring(offset).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            val start = if (offset == 0) 0 else literal.lastIndexOf('\n', offset - 1) + 1
+            return literal.substring(start).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
         }
         return buildString {
             for (part in previewParts(node)) {
@@ -308,6 +486,10 @@ internal object MarkdownRenderer {
         if (scheme != "https" && (httpsOnly || scheme != "http")) return null
         return if (uri.host != null && uri.userInfo == null) uri.toASCIIString() else null
     }
+
+    private fun escapeAttribute(text: String): String = escape(text).replace("\"", "&quot;")
+
+    private fun checked(enabled: Boolean): String = if (enabled) " checked" else ""
 
     private fun escape(text: String): String =
         text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

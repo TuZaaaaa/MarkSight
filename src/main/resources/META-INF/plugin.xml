@@ -2,11 +2,16 @@
     <id>marksight.visual-diff</id>
     <name>MarkSight</name>
     <vendor>MarkSight</vendor>
-    <description>Compare rendered Markdown side by side with Git HEAD or a selected Git revision.</description>
+    <description>Compare rendered Markdown with Git HEAD or a selected Git revision in side-by-side or unified view.</description>
 
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.vcs</depends>
     <depends>Git4Idea</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationConfigurable id="marksight.settings" displayName="MarkSight" parentId="tools"
+                                 instance="marksight.DiffSettingsConfigurable"/>
+    </extensions>
 
     <actions>
         <action id="MarkSight.CompareHead" class="marksight.CompareMarkdownAction"

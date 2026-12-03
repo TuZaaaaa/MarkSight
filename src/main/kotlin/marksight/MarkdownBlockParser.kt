@@ -16,7 +16,7 @@ internal object MarkdownBlockParser {
     fun parse(source: String): List<Block> =
         parser.parse(source).children().filterNot { it is LinkReferenceDefinition }.map(::block)
 
-    private fun block(node: Node): Block {
+    fun block(node: Node): Block {
         val items = if (node is ListBlock) node.children().map(::block) else emptyList()
         return Block(node, key(node), items)
     }

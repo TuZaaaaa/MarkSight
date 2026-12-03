@@ -1,6 +1,13 @@
 package marksight
 
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.Presentation
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -54,6 +61,12 @@ class GitRevisionProviderTest : BasePlatformTestCase() {
             assertTrue(actions.getAction("MarkSight.CompareHead") is CompareMarkdownAction)
             assertTrue(actions.getAction("MarkSight.CompareRevision") is CompareMarkdownAction.WithRevision)
 
+            for (id in listOf("MarkSight.CompareHead", "MarkSight.CompareRevision")) {
+                val action = actions.getAction(id)
+                assertTrue(isAvailable(action, file, newFile))
+                assertFalse(isAvailable(action, file, root))
+            }
+
             try {
                 compare(newFile, "HEAD")
                 fail("Expected an error for the untracked file")
@@ -66,6 +79,16 @@ class GitRevisionProviderTest : BasePlatformTestCase() {
             vcs.setDirectoryMappings(mappings)
             directory.toFile().deleteRecursively()
         }
+    }
+
+    private fun isAvailable(action: AnAction, vararg selection: VirtualFile): Boolean {
+        val context = SimpleDataContext.builder()
+            .add(CommonDataKeys.PROJECT, project)
+            .add(CommonDataKeys.VIRTUAL_FILE_ARRAY, selection)
+            .build()
+        val event = AnActionEvent.createEvent(context, Presentation(), ActionPlaces.PROJECT_VIEW_POPUP, ActionUiKind.POPUP, null)
+        action.update(event)
+        return event.presentation.isEnabledAndVisible
     }
 
     private fun compare(file: VirtualFile, reference: String): GitRevisionProvider.Comparison =

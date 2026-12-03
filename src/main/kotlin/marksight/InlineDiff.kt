@@ -13,7 +13,7 @@ import java.util.IdentityHashMap
 
 internal object InlineDiff {
     private val prose = Regex("[\\p{L}\\p{N}&&[^\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}]][\\p{L}\\p{M}\\p{N}_&&[^\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}]]*|[ \\t]+|\\X")
-    private val lines = Regex("[^\\n]*\\n|[^\\n]+$")
+    private val code = Regex("[\\p{L}\\p{N}_$]+|\\s+|\\X")
     private const val MAX_DETAIL_LENGTH = 32_000
 
     fun compare(old: Node, new: Node): Map<Node, List<IntRange>> {
@@ -34,10 +34,10 @@ internal object InlineDiff {
             is FencedCodeBlock -> {
                 new as FencedCodeBlock
                 return fenceLanguage(old) == fenceLanguage(new) &&
-                    compareText(old, new, old.literal, new.literal, lines, ranges)
+                    compareText(old, new, old.literal, new.literal, code, ranges)
             }
             is IndentedCodeBlock ->
-                return compareText(old, new, old.literal, (new as IndentedCodeBlock).literal, lines, ranges)
+                return compareText(old, new, old.literal, (new as IndentedCodeBlock).literal, code, ranges)
             // Image labels render inside an attribute, where inline markup is unavailable.
             is Image -> return MarkdownBlockParser.key(old) == MarkdownBlockParser.key(new)
         }

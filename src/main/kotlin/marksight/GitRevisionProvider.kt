@@ -19,7 +19,12 @@ internal object GitRevisionProvider {
 
     data class Comparison(val original: String, val updated: String, val repositoryRoot: Path)
 
-    fun compare(project: Project, file: VirtualFile, reference: String): Comparison {
+    fun compare(
+        project: Project,
+        file: VirtualFile,
+        reference: String,
+        revisions: MutableMap<Pair<VirtualFile, String>, GitRevisionNumber> = mutableMapOf(),
+    ): Comparison {
         if (reference.isBlank() || reference.startsWith('-') || reference.any { it.isWhitespace() || it == ':' }) {
             throw VcsException("Enter a Git revision such as HEAD~1 or a commit hash.")
         }
@@ -28,7 +33,7 @@ internal object GitRevisionProvider {
             ?: throw VcsException("This file is outside the project's configured Git roots.")
         val path = VcsUtil.getFilePath(file)
         val revision = try {
-            GitRevisionNumber.resolve(project, root, reference)
+            revisions.getOrPut(root to reference) { GitRevisionNumber.resolve(project, root, reference) }
         } catch (error: VcsException) {
             throw VcsException("Git revision '$reference' could not be resolved. Git HEAD needs an initial commit.", error)
         }
